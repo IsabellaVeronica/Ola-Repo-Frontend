@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Progress } from "@/components/ui/progress";
 import { 
@@ -8,9 +10,9 @@ import {
     ArrowRight, ArrowLeft, Loader2, UploadCloud, 
     X, ImageIcon, SkipForward, LayoutPanelTop,
     AlertCircle, Save, FileSpreadsheet, Download,
-    FileIcon, ChevronRight, AlertTriangle
+    FileIcon, ChevronRight, AlertTriangle, Truck, Star
 } from 'lucide-react';
-import type { Product, Category, Brand } from '@/types';
+import type { Product, Category, Brand, ProductImage } from '@/types';
 
 
 
@@ -83,8 +85,10 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
     const [selectedCategoria, setSelectedCategoria] = useState<string>("");
     const [selectedMarca, setSelectedMarca] = useState<string>("");
     const [variantes, setVariantes] = useState<any[]>([]);
+    const [existingImages, setExistingImages] = useState<ProductImage[]>([]);
     const [selectedImages, setSelectedImages] = useState<File[]>([]);
     const [imagePreviews, setImagePreviews] = useState<string[]>([]);
+    const [applyShippingToAll, setApplyShippingToAll] = useState<boolean>(false);
     
     // Quick Add Taxonomy State
     const [isCatDialogOpen, setIsCatDialogOpen] = useState(false);
@@ -230,6 +234,7 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
         nombre: '',
         precio: '',
         costo: '',
+        envioPorcentaje: '',
         atributos: [] as { key: string; value: string }[],
         stock: '0',
         barcode: ''
@@ -270,14 +275,67 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
         setInputs(newInputs);
     };
 
+    const computeOfficialCost = (baseCost: any, shippingPct: any): number | null => {
+        if (baseCost === '' || baseCost === null || baseCost === undefined) return null;
+        const base = parseFloat(String(baseCost));
+        if (isNaN(base)) return null;
+        const pct = parseFloat(String(shippingPct ?? ''));
+        if (!isNaN(pct) && pct > 0) {
+            return Number((base * (1 + pct / 100)).toFixed(2));
+        }
+        return Number(base.toFixed(2));
+    };
+
+    const syncSessionShippingPercentage = (pctStr: string | undefined) => {
+        const currentSession = getLatestSession();
+        if (!currentSession) return;
+        const cleaned = pctStr && pctStr.trim() !== '' ? pctStr.trim() : undefined;
+        const updatedSession: SessionData = {
+            ...currentSession,
+            cost_percentage: cleaned
+        };
+        setSession(updatedSession);
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(updatedSession));
+    };
+
     const handleVariantFieldChange = (index: number, field: string, value: string) => {
         const newVariants = [...variantes];
-        if (field === 'precio_lista' || field === 'stock_inicial' || field === 'costo') {
+        if (field === 'costo_base') {
+            newVariants[index].costo_base = value;
+            newVariants[index].costo = computeOfficialCost(value, newVariants[index].envio_porcentaje);
+        } else if (field === 'envio_porcentaje') {
+            if (applyShippingToAll) {
+                newVariants.forEach((v) => {
+                    v.envio_porcentaje = value;
+                    v.costo = computeOfficialCost(v.costo_base, value);
+                });
+                syncSessionShippingPercentage(value);
+            } else {
+                newVariants[index].envio_porcentaje = value;
+                newVariants[index].costo = computeOfficialCost(newVariants[index].costo_base, value);
+            }
+        } else if (field === 'precio_lista' || field === 'stock_inicial' || field === 'costo') {
             newVariants[index][field] = value === '' ? '' : parseFloat(value);
         } else {
             newVariants[index][field] = value;
         }
         setVariantes(newVariants);
+    };
+
+    const handleToggleApplyShippingToAll = (checked: boolean, sourceVariantIndex: number) => {
+        setApplyShippingToAll(checked);
+        if (checked) {
+            const pctStr = String(variantes[sourceVariantIndex]?.envio_porcentaje ?? '').trim();
+            const newVariants = variantes.map((v) => ({
+                ...v,
+                envio_porcentaje: pctStr,
+                costo: computeOfficialCost(v.costo_base, pctStr)
+            }));
+            setVariantes(newVariants);
+            syncSessionShippingPercentage(pctStr);
+        } else {
+            syncSessionShippingPercentage(undefined);
+        }
     };
 
     const handleAttributeChange = (variantIdx: number, attrIdx: number, field: 'key' | 'value', value: string) => {
@@ -352,13 +410,21 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
         setLoadError(null);
         setSelectedImages([]);
         setImagePreviews([]);
+        setExistingImages([]);
         setShowNewVariantForm(false);
 
         try {
             const id = currentSession.productosIds[index];
-            const data = await FetchData<any>(API_ENDPOINTS.INVENTORY.SETUP_PRODUCT(id), 'GET');
+            const [data, imgRes] = await Promise.all([
+                FetchData<any>(API_ENDPOINTS.INVENTORY.SETUP_PRODUCT(id), 'GET'),
+                FetchData<any>(API_ENDPOINTS.PRODUCTS.IMAGES(id), 'GET').catch(() => ({ data: [] }))
+            ]);
             
             setCurrentProductData(data);
+            const rawImages: ProductImage[] = Array.isArray(imgRes)
+                ? imgRes
+                : (imgRes?.data || data?.imagenes || []);
+            setExistingImages(rawImages.filter((img: ProductImage) => img && img.activo !== false));
             
             // Solo sobrescribir si no se indica preservar la selección local
             if (!preserveLocalSelection) {
@@ -368,18 +434,19 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
             
             const savedIds = currentSession.savedProductIds || [];
             const isAlreadySaved = savedIds.includes(id);
+            const activeSessionPct = (!isAlreadySaved && currentSession.cost_percentage)
+                ? String(currentSession.cost_percentage)
+                : '';
+            setApplyShippingToAll(Boolean(currentSession.cost_percentage));
 
             const variantsWithAttrs = (data.variantes || []).map((v: any) => {
-                let initialCost = v.costo;
-                if (currentSession.cost_percentage && !isAlreadySaved && initialCost !== null && initialCost !== undefined) {
-                    const pct = parseFloat(currentSession.cost_percentage);
-                    if (!isNaN(pct) && pct > 0) {
-                        initialCost = Number((initialCost * (1 + pct / 100)).toFixed(2));
-                    }
-                }
+                const baseCost = (v.costo === null || v.costo === undefined) ? '' : v.costo;
+                const officialCost = computeOfficialCost(baseCost, activeSessionPct);
                 return {
                     ...v,
-                    costo: initialCost,
+                    costo_base: baseCost,
+                    envio_porcentaje: activeSessionPct,
+                    costo: officialCost,
                     stock_inicial: v.stock_actual || 0,
                     atributos: v.atributos_json ? Object.entries(v.atributos_json).map(([key, value]) => ({ key, value })) : []
                 };
@@ -417,6 +484,18 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
     const removeImage = (index: number) => {
         setSelectedImages(prev => prev.filter((_, i) => i !== index));
         setImagePreviews(prev => prev.filter((_, i) => i !== index));
+    };
+
+    const handleDeleteExistingImage = async (imgId: number) => {
+        const productId = currentProductData?.producto?.id_producto ?? session?.productosIds[session.indiceActual];
+        if (!productId) return;
+        if (!confirm("¿Eliminar esta imagen del producto?")) return;
+        try {
+            await FetchData(API_ENDPOINTS.IMAGES.ITEM(productId, imgId), 'DELETE');
+            setExistingImages(prev => prev.filter(img => img.id_imagen_producto !== imgId));
+        } catch (e: any) {
+            alert("No se pudo eliminar la imagen: " + (e.message || e));
+        }
     };
 
     const saveCurrentProduct = async () => {
@@ -473,11 +552,12 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
             }
 
             const variantPromises = variantes.map(async (v) => {
+                const officialCost = computeOfficialCost(v.costo_base, v.envio_porcentaje);
                 // 1. Actualizar información básica
                 await FetchData(API_ENDPOINTS.VARIANTS.ITEM(v.id_variante_producto), 'PATCH', {
                     body: {
                         precio_lista: (v.precio_lista === '' || v.precio_lista === null || v.precio_lista === undefined) ? null : (parseFloat(v.precio_lista) || 0),
-                        costo: (v.costo === '' || v.costo === null || v.costo === undefined) ? null : (parseFloat(v.costo) || 0),
+                        costo: officialCost,
                         codigo_barras: v.codigo_barras,
                         atributos_json: (v.atributos || []).reduce((acc: any, curr: any) => {
                             if (curr.key) acc[curr.key] = curr.value;
@@ -574,11 +654,12 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
         setLoading(true);
         try {
             const id = session.productosIds[session.indiceActual];
+            const officialCost = computeOfficialCost(newVariant.costo, newVariant.envioPorcentaje);
             await FetchData(API_ENDPOINTS.INVENTORY.ADD_VARIANT(id), 'POST', {
                 body: {
                     nombre_variante: newVariant.nombre || 'Nueva Variante',
                     precio_lista: newVariant.precio === '' ? null : (parseFloat(newVariant.precio) || 0),
-                    costo: newVariant.costo === '' ? null : (parseFloat(newVariant.costo) || 0),
+                    costo: officialCost,
                     codigo_barras: newVariant.barcode,
                     atributos: newVariant.atributos.reduce((acc: any, curr: any) => {
                         if (curr.key) acc[curr.key] = curr.value;
@@ -589,7 +670,15 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
             });
 
             await loadProductForEditor(session.indiceActual);
-            setNewVariant({ nombre: '', precio: '', costo: '', atributos: [], stock: '0', barcode: '' });
+            setNewVariant({
+                nombre: '',
+                precio: '',
+                costo: '',
+                envioPorcentaje: session?.cost_percentage || '',
+                atributos: [],
+                stock: '0',
+                barcode: ''
+            });
             setShowNewVariantForm(false);
         } catch (e: any) {
             alert("Error: " + e.message);
@@ -1273,12 +1362,30 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
                                         <h4 className="flex items-center gap-2 font-bold">
                                             <Layers className="h-4 w-4 text-primary" /> Variantes y Precios
                                         </h4>
-                                        <Button size="sm" variant="ghost" className="text-primary font-bold" onClick={() => setShowNewVariantForm(true)}>
+                                        <Button
+                                            size="sm"
+                                            variant="ghost"
+                                            className="text-primary font-bold"
+                                            onClick={() => {
+                                                setNewVariant(prev => ({
+                                                    ...prev,
+                                                    envioPorcentaje: session?.cost_percentage || prev.envioPorcentaje || ''
+                                                }));
+                                                setShowNewVariantForm(true);
+                                            }}
+                                        >
                                             + Agregar Variante
                                         </Button>
                                     </div>
 
-                                    {showNewVariantForm && (
+                                    {showNewVariantForm && (() => {
+                                        const newBaseNum = parseFloat(newVariant.costo);
+                                        const newPctNum = parseFloat(newVariant.envioPorcentaje);
+                                        const newHasBase = newVariant.costo !== '' && !isNaN(newBaseNum);
+                                        const newHasPct = !isNaN(newPctNum) && newPctNum > 0;
+                                        const newOfficialCost = computeOfficialCost(newVariant.costo, newVariant.envioPorcentaje);
+
+                                        return (
                                         <div className="p-4 bg-muted/30 border rounded-xl space-y-4">
                                             <div className="grid grid-cols-2 gap-4">
                                                 <div className="space-y-1">
@@ -1291,18 +1398,57 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
                                                 </div>
                                                 
                                                 <div className="space-y-1">
-                                                    <Label className="text-[10px] uppercase font-bold ml-1">Costo ($) (Opcional)</Label>
-                                                    <Input type="number" placeholder="0.00" value={newVariant.costo} onChange={e => setNewVariant({...newVariant, costo: e.target.value})} />
+                                                    <Label className="text-[10px] uppercase font-bold ml-1">Costo Base ($) (Opcional)</Label>
+                                                    <Input type="number" step="any" min="0" placeholder="0.00" value={newVariant.costo} onChange={e => setNewVariant({...newVariant, costo: e.target.value})} />
                                                 </div>
                                                 <div className="space-y-1">
+                                                    <Label className="text-[10px] uppercase font-bold ml-1 flex items-center gap-1">
+                                                        <Truck className="h-3 w-3 text-primary" /> Costo de Envío (%)
+                                                    </Label>
+                                                    <div className="relative">
+                                                        <Input
+                                                            type="number"
+                                                            step="any"
+                                                            min="0"
+                                                            placeholder="0"
+                                                            className="pr-7"
+                                                            value={newVariant.envioPorcentaje}
+                                                            onChange={e => setNewVariant({...newVariant, envioPorcentaje: e.target.value})}
+                                                        />
+                                                        <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-muted-foreground">%</span>
+                                                    </div>
+                                                </div>
+
+                                                {newHasBase && (
+                                                    <div className="col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-background/80 px-3 py-2 text-xs">
+                                                        {newHasPct && newOfficialCost !== null ? (
+                                                            <>
+                                                                <div className="flex items-center gap-2 text-muted-foreground">
+                                                                    <span>Antiguo: <span className="line-through font-medium">${newBaseNum.toFixed(2)}</span></span>
+                                                                    <ArrowRight className="h-3 w-3" />
+                                                                    <Badge variant="secondary" className="text-[10px] font-bold">+{newPctNum}% envío</Badge>
+                                                                </div>
+                                                                <div className="font-bold text-emerald-600 dark:text-emerald-400">
+                                                                    Costo Oficial: ${newOfficialCost.toFixed(2)}
+                                                                </div>
+                                                            </>
+                                                        ) : (
+                                                            <div className="text-muted-foreground font-medium">
+                                                                Costo Oficial: <span className="font-bold text-foreground">${(newOfficialCost ?? newBaseNum).toFixed(2)}</span>
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                )}
+
+                                                <div className="col-span-2 space-y-1">
                                                     <Label className="text-[10px] uppercase font-bold ml-1">Precio ($) (Opcional)</Label>
-                                                    <Input type="number" placeholder="0.00" value={newVariant.precio} onChange={e => setNewVariant({...newVariant, precio: e.target.value})} />
+                                                    <Input type="number" step="any" min="0" placeholder="0.00" value={newVariant.precio} onChange={e => setNewVariant({...newVariant, precio: e.target.value})} />
                                                 </div>
 
                                                 {/* Herramienta de Margen de Ganancia para nueva variante */}
                                                 <div className="col-span-2 border border-dashed rounded-xl p-2 bg-muted/10 space-y-1 mt-1">
                                                     <div className="flex justify-between items-center">
-                                                        <span className="text-[9px] font-bold text-muted-foreground">Calcular precio sugerido (% sobre costo)</span>
+                                                        <span className="text-[9px] font-bold text-muted-foreground">Calcular precio sugerido (% sobre costo oficial)</span>
                                                     </div>
                                                     <div className="flex flex-wrap gap-1.5 items-center">
                                                         {['30', '40', '50', '100'].map((pct) => (
@@ -1313,9 +1459,8 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
                                                                 size="sm"
                                                                 className="h-6 text-[8px] px-2 hover:bg-primary/10 hover:text-primary hover:border-primary/30"
                                                                 onClick={() => {
-                                                                    const costVal = parseFloat(newVariant.costo);
-                                                                    if (!isNaN(costVal) && costVal > 0) {
-                                                                        const calculated = costVal * (1 + parseFloat(pct) / 100);
+                                                                    if (newOfficialCost !== null && newOfficialCost > 0) {
+                                                                        const calculated = newOfficialCost * (1 + parseFloat(pct) / 100);
                                                                         setNewVariant({...newVariant, precio: calculated.toFixed(2)});
                                                                     }
                                                                 }}
@@ -1330,9 +1475,8 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
                                                                 className="h-6 text-[8px] w-14 px-1.5 py-0"
                                                                 onChange={(e) => {
                                                                     const pctVal = parseFloat(e.target.value);
-                                                                    const costVal = parseFloat(newVariant.costo);
-                                                                    if (!isNaN(pctVal) && !isNaN(costVal) && costVal > 0) {
-                                                                        const calculated = costVal * (1 + pctVal / 100);
+                                                                    if (!isNaN(pctVal) && newOfficialCost !== null && newOfficialCost > 0) {
+                                                                        const calculated = newOfficialCost * (1 + pctVal / 100);
                                                                         setNewVariant({...newVariant, precio: calculated.toFixed(2)});
                                                                     }
                                                                 }}
@@ -1410,10 +1554,21 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
                                                 <Button size="sm" onClick={createNewVariant}>Crear Variante</Button>
                                             </div>
                                         </div>
-                                    )}
+                                        );
+                                    })()}
 
                                     <div className="space-y-6">
-                                        {variantes.map((v: any, i: number) => (
+                                        {variantes.map((v: any, i: number) => {
+                                            const baseNum = parseFloat(String(v.costo_base ?? ''));
+                                            const pctNum = parseFloat(String(v.envio_porcentaje ?? ''));
+                                            const hasBaseCost = v.costo_base !== '' && v.costo_base !== null && v.costo_base !== undefined && !isNaN(baseNum);
+                                            const hasShippingPct = !isNaN(pctNum) && pctNum > 0;
+                                            const officialCost = computeOfficialCost(v.costo_base, v.envio_porcentaje);
+                                            const shippingAmount = (hasBaseCost && hasShippingPct && officialCost !== null)
+                                                ? Number((officialCost - baseNum).toFixed(2))
+                                                : 0;
+
+                                            return (
                                             <div key={v.id_variante_producto || i} className="p-6 border-2 rounded-2xl bg-muted/5 variant-card space-y-6 shadow-sm border-border">
                                                 <div className="flex justify-between items-center -mb-2">
                                                     <div className="flex items-center gap-2">
@@ -1447,21 +1602,94 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
                                                     </div>
                                                 </div>
 
-                                                <div className="grid grid-cols-2 gap-4">
-                                                    <div className="space-y-1.5">
-                                                        <Label className="text-[10px] uppercase font-black text-muted-foreground ml-1">Costo ($) (Opcional)</Label>
-                                                        <Input 
-                                                            type="number" 
-                                                            className="h-10 bg-background" 
-                                                            value={v.costo ?? ''} 
-                                                            onChange={(e) => handleVariantFieldChange(i, 'costo', e.target.value)}
-                                                            placeholder="Ej: 10.00"
-                                                        />
+                                                <div className="space-y-3">
+                                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                                        <div className="space-y-1.5">
+                                                            <Label className="text-[10px] uppercase font-black text-muted-foreground ml-1">Costo Base ($) (Opcional)</Label>
+                                                            <Input 
+                                                                type="number" 
+                                                                step="any"
+                                                                min="0"
+                                                                className="h-10 bg-background" 
+                                                                value={v.costo_base ?? ''} 
+                                                                onChange={(e) => handleVariantFieldChange(i, 'costo_base', e.target.value)}
+                                                                placeholder="Ej: 10.00"
+                                                            />
+                                                        </div>
+                                                        <div className="space-y-1.5">
+                                                            <Label className="text-[10px] uppercase font-black text-muted-foreground ml-1 flex items-center gap-1.5">
+                                                                <Truck className="h-3.5 w-3.5 text-primary" /> Costo de Envío (%)
+                                                            </Label>
+                                                            <div className="relative">
+                                                                <Input 
+                                                                    type="number"
+                                                                    step="any"
+                                                                    min="0"
+                                                                    className="h-10 bg-background pr-8" 
+                                                                    value={v.envio_porcentaje ?? ''} 
+                                                                    onChange={(e) => handleVariantFieldChange(i, 'envio_porcentaje', e.target.value)}
+                                                                    placeholder="Ej: 10"
+                                                                />
+                                                                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-muted-foreground">%</span>
+                                                            </div>
+                                                            <div className="flex items-center space-x-2 pt-1 pl-0.5">
+                                                                <Checkbox
+                                                                    id={`apply-shipping-all-${i}`}
+                                                                    checked={applyShippingToAll}
+                                                                    onCheckedChange={(checked) => handleToggleApplyShippingToAll(!!checked, i)}
+                                                                />
+                                                                <label
+                                                                    htmlFor={`apply-shipping-all-${i}`}
+                                                                    className="text-[11px] font-medium text-muted-foreground cursor-pointer select-none leading-tight"
+                                                                >
+                                                                    Aplicar mismo % al resto de productos de la lista
+                                                                </label>
+                                                            </div>
+                                                        </div>
                                                     </div>
-                                                    <div className="space-y-1.5">
+
+                                                    {/* Comparativa Costo Antiguo vs Nuevo Oficial */}
+                                                    {hasBaseCost ? (
+                                                        <div className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+                                                            hasShippingPct
+                                                                ? 'bg-emerald-500/5 border-emerald-500/25'
+                                                                : 'bg-muted/20 border-border/60'
+                                                        }`}>
+                                                            {hasShippingPct && officialCost !== null ? (
+                                                                <>
+                                                                    <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
+                                                                        <span>
+                                                                            Antiguo: <span className="line-through font-semibold">${baseNum.toFixed(2)}</span>
+                                                                        </span>
+                                                                        <ArrowRight className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                                                                        <Badge variant="secondary" className="text-[10px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/20">
+                                                                            +{pctNum}% envío (+${shippingAmount.toFixed(2)})
+                                                                        </Badge>
+                                                                    </div>
+                                                                    <div className="flex items-center gap-1.5 font-black text-emerald-700 dark:text-emerald-400">
+                                                                        <span className="text-[10px] uppercase tracking-wider font-bold text-muted-foreground">Costo Oficial:</span>
+                                                                        <span className="text-sm">${officialCost.toFixed(2)}</span>
+                                                                    </div>
+                                                                </>
+                                                            ) : (
+                                                                <div className="flex items-center justify-between w-full text-muted-foreground">
+                                                                    <span>Costo Oficial (sin recargo de envío):</span>
+                                                                    <span className="font-bold text-foreground">${(officialCost ?? baseNum).toFixed(2)}</span>
+                                                                </div>
+                                                            )}
+                                                        </div>
+                                                    ) : hasShippingPct ? (
+                                                        <p className="text-[11px] text-primary/80 font-medium px-1">
+                                                            Se sumará +{pctNum}% de envío automáticamente al ingresar el costo base.
+                                                        </p>
+                                                    ) : null}
+
+                                                    <div className="space-y-1.5 pt-1">
                                                         <Label className="text-[10px] uppercase font-black text-muted-foreground ml-1">Precio ($) (Opcional)</Label>
                                                         <Input 
                                                             type="number" 
+                                                            step="any"
+                                                            min="0"
                                                             className="precio-lista h-10 bg-background font-bold text-primary border-primary/20" 
                                                             value={v.precio_lista ?? ''} 
                                                             onChange={(e) => handleVariantFieldChange(i, 'precio_lista', e.target.value)}
@@ -1473,7 +1701,9 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
                                                 {/* Herramienta de Margen de Ganancia */}
                                                 <div className="border border-dashed rounded-xl p-3 bg-muted/20 space-y-2 mt-1">
                                                     <div className="flex justify-between items-center">
-                                                        <span className="text-[10px] font-bold text-muted-foreground">Calcular precio sugerido (% sobre costo)</span>
+                                                        <span className="text-[10px] font-bold text-muted-foreground">
+                                                            Calcular precio sugerido (% sobre {hasShippingPct ? 'costo oficial' : 'costo'})
+                                                        </span>
                                                     </div>
                                                     <div className="flex flex-wrap gap-1.5 items-center">
                                                         {['30', '40', '50', '100'].map((pct) => (
@@ -1484,9 +1714,8 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
                                                                 size="sm"
                                                                 className="h-7 text-[9px] px-2.5 hover:bg-primary/10 hover:text-primary hover:border-primary/30"
                                                                 onClick={() => {
-                                                                    const costVal = parseFloat(v.costo);
-                                                                    if (!isNaN(costVal) && costVal > 0) {
-                                                                        const calculated = costVal * (1 + parseFloat(pct) / 100);
+                                                                    if (officialCost !== null && officialCost > 0) {
+                                                                        const calculated = officialCost * (1 + parseFloat(pct) / 100);
                                                                         const newVariants = [...variantes];
                                                                         newVariants[i].precio_lista = parseFloat(calculated.toFixed(2));
                                                                         setVariantes(newVariants);
@@ -1503,9 +1732,8 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
                                                                 className="h-7 text-[9px] w-16 px-1.5 py-0"
                                                                 onChange={(e) => {
                                                                     const pctVal = parseFloat(e.target.value);
-                                                                    const costVal = parseFloat(v.costo);
-                                                                    if (!isNaN(pctVal) && !isNaN(costVal) && costVal > 0) {
-                                                                        const calculated = costVal * (1 + pctVal / 100);
+                                                                    if (!isNaN(pctVal) && officialCost !== null && officialCost > 0) {
+                                                                        const calculated = officialCost * (1 + pctVal / 100);
                                                                         const newVariants = [...variantes];
                                                                         newVariants[i].precio_lista = parseFloat(calculated.toFixed(2));
                                                                         setVariantes(newVariants);
@@ -1575,38 +1803,92 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
                                                     />
                                                 </div>
                                             </div>
-                                        ))}
+                                            );
+                                        })}
                                     </div>
                                 </div>
                             </div>
 
                             <div className="space-y-6">
-                                <div className="bg-card p-6 rounded-2xl border shadow-sm space-y-4">
-                                    <h4 className="flex items-center gap-2 font-bold mb-4">
-                                        <ImageIcon className="h-4 w-4 text-primary" /> Imágenes
-                                    </h4>
+                                <div className="bg-card p-5 rounded-2xl border shadow-sm space-y-4">
+                                    <div className="flex items-center justify-between">
+                                        <h4 className="flex items-center gap-2 font-bold text-sm">
+                                            <ImageIcon className="h-4 w-4 text-primary" /> Imágenes
+                                        </h4>
+                                        {(existingImages.length > 0 || imagePreviews.length > 0) && (
+                                            <Badge variant="outline" className="text-[10px] font-semibold">
+                                                {existingImages.length + imagePreviews.length}
+                                            </Badge>
+                                        )}
+                                    </div>
+
+                                    {existingImages.length > 0 && (
+                                        <div className="space-y-2">
+                                            <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                                                Imágenes actuales ({existingImages.length})
+                                            </p>
+                                            <div className="grid grid-cols-3 gap-2">
+                                                {existingImages.map((img) => (
+                                                    <div key={img.id_imagen_producto} className="relative group aspect-square rounded-lg overflow-hidden border bg-muted/20">
+                                                        <img src={img.url} className="w-full h-full object-cover" alt="Imagen actual" />
+                                                        {img.es_principal && (
+                                                            <span
+                                                                className="absolute top-1 left-1 bg-primary/90 text-primary-foreground rounded-full p-0.5 shadow-sm"
+                                                                title="Imagen principal"
+                                                            >
+                                                                <Star className="h-2.5 w-2.5 fill-current" />
+                                                            </span>
+                                                        )}
+                                                        <Button
+                                                            type="button"
+                                                            size="icon"
+                                                            variant="destructive"
+                                                            className="absolute top-1 right-1 h-5 w-5 rounded-full opacity-0 group-hover:opacity-100 transition-opacity"
+                                                            onClick={() => handleDeleteExistingImage(img.id_imagen_producto)}
+                                                            title="Eliminar imagen"
+                                                        >
+                                                            <X className="h-2.5 w-2.5" />
+                                                        </Button>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    )}
                                     
-                                    <label className="flex flex-col items-center justify-center aspect-square border-2 border-dashed rounded-xl cursor-pointer bg-muted/30 hover:bg-primary/5 transition-colors border-border hover:border-primary/50">
-                                        <UploadCloud className="h-10 w-10 text-muted-foreground mb-2" />
-                                        <span className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground">Click p/ subir</span>
+                                    <label className="flex items-center gap-3 w-full py-3.5 px-4 border-2 border-dashed rounded-xl cursor-pointer bg-muted/20 hover:bg-primary/5 transition-colors border-border hover:border-primary/50">
+                                        <div className="p-2 rounded-lg bg-primary/10 text-primary shrink-0">
+                                            <UploadCloud className="h-5 w-5" />
+                                        </div>
+                                        <div className="min-w-0 text-left">
+                                            <p className="text-xs font-bold text-foreground truncate">Subir imágenes</p>
+                                            <p className="text-[10px] text-muted-foreground">Click para seleccionar archivos</p>
+                                        </div>
                                         <input type="file" multiple className="hidden" accept="image/*" onChange={handleImageSelect} />
                                     </label>
 
-                                    <div className="grid grid-cols-2 gap-2">
-                                        {imagePreviews.map((src, i) => (
-                                            <div key={i} className="relative aspect-square rounded-lg overflow-hidden border">
-                                                <img src={src} className="w-full h-full object-cover" alt="Preview" />
-                                                <Button 
-                                                    size="icon" 
-                                                    variant="destructive" 
-                                                    className="absolute top-1 right-1 h-6 w-6 rounded-full"
-                                                    onClick={() => removeImage(i)}
-                                                >
-                                                    <X className="h-3 w-3" />
-                                                </Button>
+                                    {imagePreviews.length > 0 && (
+                                        <div className="space-y-2">
+                                            <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                                                Por subir ({imagePreviews.length})
+                                            </p>
+                                            <div className="grid grid-cols-3 gap-2">
+                                                {imagePreviews.map((src, i) => (
+                                                    <div key={i} className="relative aspect-square rounded-lg overflow-hidden border">
+                                                        <img src={src} className="w-full h-full object-cover" alt="Preview" />
+                                                        <Button 
+                                                            type="button"
+                                                            size="icon" 
+                                                            variant="destructive" 
+                                                            className="absolute top-1 right-1 h-5 w-5 rounded-full"
+                                                            onClick={() => removeImage(i)}
+                                                        >
+                                                            <X className="h-2.5 w-2.5" />
+                                                        </Button>
+                                                    </div>
+                                                ))}
                                             </div>
-                                        ))}
-                                    </div>
+                                        </div>
+                                    )}
                                 </div>
 
                                 <div className="bg-card p-6 rounded-2xl border shadow-sm space-y-4 sticky top-6">

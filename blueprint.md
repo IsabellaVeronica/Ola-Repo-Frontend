@@ -49,21 +49,29 @@ This project is a static-first web application built with Astro.js. It is design
     - Se modificó `ProductGrid.tsx` para pasar los parámetros de categoría y marca al backend y escuchar sus cambios, lo que corrigió el truncamiento del catálogo.
     - Se corrigió el mapeo de ordenamiento y se incrementó el límite de la vista POS a 1000 items.
 
-## Plan for Current Change: Exclude Money Transfers from Income Reports
+- **Solución de Desglose de Ventas en Reportes**:
+    - Se agregó fallback a `pedido_item` en el backend (`/api/ventas/:id`) si `venta_item` está vacío.
+    - Se mejoró la resiliencia y manejo de errores/fallbacks a `/api/pedidos/:id` en el frontend (`SalesProfitReports.tsx`).
+
+## Plan for Current Change: Mejoras en Editor en Cola (Imágenes y Costo de Envío)
 
 ### Goals & Features to Implement:
-1. **Identify Internal Money Transfers**:
-   - Add an `es_transferencia` boolean column to the `transaccion_caja` table.
-   - Set `es_transferencia = true` for both sides of a transfer when executing `POST /api/money/transferir`.
-2. **Exclude Transfers from Income Reports & Summaries**:
-   - Filter out transactions where `es_transferencia` is true from the weekly summary query.
-   - Filter out transactions where `es_transferencia` is true from the sales profit query (revenue KPIs and chart series).
+1. **Panel de Imágenes Refinado y Previsualización de Existentes (`BulkCreateProducts.tsx`)**:
+   - Reemplazar el cuadro de subida vacío gigante (`aspect-square`) por un dropzone compacto y estilizado.
+   - Cargar y mostrar las imágenes ya registradas en el producto (`API_ENDPOINTS.PRODUCTS.IMAGES(id)`) en miniaturas pequeñas (`grid-cols-3`), destacando la imagen principal y permitiendo eliminarlas con confirmación si se requiere.
+   - Mostrar las nuevas imágenes seleccionadas para subir también en miniaturas pequeñas.
+2. **Costo de Envío (%) en Variantes con Comparativa Antiguo/Nuevo y Propagación (`BulkCreateProducts.tsx`)**:
+   - Agregar la casilla `Costo de Envío (%)` junto al `Costo ($)` de cada variante (y en el formulario de nueva variante).
+   - Calcular automáticamente el **Costo Oficial** (`costo base + % envío`) y mostrar una comparativa visual clara entre el **Costo Antiguo (Base)** y el **Nuevo Costo Oficial** con el porcentaje aplicado.
+   - Usar el Costo Oficial tanto al guardar en el backend (`PATCH /api/variants/:id`) como en la calculadora de precio sugerido (`+30%`, `+40%`, etc.).
+   - Incluir un checkbox junto a la casilla de porcentaje para aplicar automáticamente el mismo porcentaje de envío al resto de los productos en la cola (`session.cost_percentage` en `localStorage`).
 
 ### Actionable Steps:
-1. **Database Migration**:
-   - Create a migration script `migrate_transacciones_transferencia.js` to add the `es_transferencia` column and backfill existing transfer records in the DB.
-2. **Backend - money.routes.js**:
-   - Modify the `/money/transferir` route to insert both outgoing (`egreso`) and incoming (`ingreso`) transactions with `es_transferencia = true`.
-3. **Backend - reports.routes.js**:
-   - Add `AND COALESCE(t.es_transferencia, false) = false` to the income/sales query parts in `/reports/sales-weekly-summary` and `/reports/sales-profit`.
+1. **Actualizar `BulkCreateProducts.tsx`**:
+   - Añadir estado para `existingImages` y `applyShippingToAll`.
+   - Cargar imágenes existentes en `loadProductForEditor` y preservar `costo_base` / `envio_porcentaje` / `costo` oficial.
+   - Rediseñar la sección de `Imágenes` y añadir el bloque de `Costo de Envío (%)` con comparativa y checkbox.
+2. **Validación**:
+   - Ejecutar verificación de compilación / tipos (`npx astro check` o `npm run build`).
+
 
