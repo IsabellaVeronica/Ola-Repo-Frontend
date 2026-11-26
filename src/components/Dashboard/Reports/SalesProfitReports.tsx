@@ -174,6 +174,7 @@ export const SalesProfitReports = () => {
     const [selectedOrder, setSelectedOrder] = useState<any | null>(null);
     const [orderDetails, setOrderDetails] = useState<any | null>(null);
     const [loadingDetails, setLoadingDetails] = useState(false);
+    const [detailsError, setDetailsError] = useState<string | null>(null);
 
     // Date range defaults to 1st of current month up to today
     const [fromDate, setFromDate] = useState(() => {
@@ -234,14 +235,43 @@ export const SalesProfitReports = () => {
 
     const loadOrderDetails = async (order: any) => {
         setSelectedOrder(order);
+        setOrderDetails(null);
+        setDetailsError(null);
         setLoadingDetails(true);
         try {
-            const res = await FetchData<any>(`/api/ventas/${order.id_venta}`);
+            let res: any = null;
+            if (order.id_venta) {
+                try {
+                    res = await FetchData<any>(`/api/ventas/${order.id_venta}`);
+                } catch (e) {
+                    console.warn(`[loadOrderDetails] Failed fetching /api/ventas/${order.id_venta}`, e);
+                }
+            }
+            
+            // Si la venta no retornó items o falló la consulta, e id_pedido existe, intentamos consultar el pedido
+            if ((!res || !res.items || res.items.length === 0) && order.id_pedido) {
+                try {
+                    const pedidoRes = await FetchData<any>(`/api/pedidos/${order.id_pedido}`);
+                    if (pedidoRes) {
+                        res = {
+                            ...(res || {}),
+                            ...pedidoRes,
+                            items: pedidoRes.items || res?.items || []
+                        };
+                    }
+                } catch (pErr) {
+                    console.warn(`[loadOrderDetails] Fallback /api/pedidos/${order.id_pedido} failed`, pErr);
+                }
+            }
+
             if (res) {
                 setOrderDetails(res);
+            } else {
+                setDetailsError("No se pudieron cargar los detalles de esta transacción.");
             }
-        } catch (error) {
+        } catch (error: any) {
             console.error("Error fetching sale details:", error);
+            setDetailsError(error?.message || "Error al cargar detalles de la venta.");
         } finally {
             setLoadingDetails(false);
         }
@@ -250,6 +280,7 @@ export const SalesProfitReports = () => {
     const closeDetailsModal = () => {
         setSelectedOrder(null);
         setOrderDetails(null);
+        setDetailsError(null);
     };
 
     const activeWeek = React.useMemo(() => {
@@ -805,11 +836,11 @@ export const SalesProfitReports = () => {
                                             <td className="p-4 text-right font-mono font-semibold text-muted-foreground">
                                                 ${r.total_costo.toFixed(2)}
                                             </td>
-                                            <td className="p-4 text-right font-mono font-bold text-emerald-500">
-                                                +${r.ganancia.toFixed(2)}
+                                            <td className={`p-4 text-right font-mono font-bold ${r.ganancia < 0 ? 'text-rose-500' : 'text-emerald-500'}`}>
+                                                {r.ganancia < 0 ? '-' : '+'}${Math.abs(r.ganancia).toFixed(2)}
                                             </td>
                                             <td className="p-4 text-center">
-                                                {r.id_venta ? (
+                                                {(r.id_venta || r.id_pedido) ? (
                                                     <Button 
                                                         variant="ghost" 
                                                         size="icon" 
@@ -840,8 +871,8 @@ export const SalesProfitReports = () => {
                                         <td className="p-4 text-right font-mono text-sm text-muted-foreground/95">
                                             ${kpiData.total_costo.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                         </td>
-                                        <td className="p-4 text-right font-mono text-base text-emerald-500">
-                                            +${kpiData.ganancia_bruta.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                        <td className={`p-4 text-right font-mono text-base ${kpiData.ganancia_bruta < 0 ? 'text-rose-500' : 'text-emerald-500'}`}>
+                                            {kpiData.ganancia_bruta < 0 ? '-' : '+'}${Math.abs(kpiData.ganancia_bruta).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                         </td>
                                         <td className="p-4" />
                                     </tr>
@@ -858,11 +889,14 @@ export const SalesProfitReports = () => {
                     <Card className="w-full max-w-2xl bg-card border border-border shadow-2xl overflow-hidden rounded-2xl">
                         <CardHeader className="border-b border-border pb-4 flex flex-row justify-between items-center space-y-0">
                             <div>
-                                <CardTitle className="text-md font-bold text-foreground">Desglose de Venta #{selectedOrder.id_venta}</CardTitle>
+                                <CardTitle className="text-md font-bold text-foreground">
+                                    {selectedOrder.id_venta ? `Desglose de Venta #${selectedOrder.id_venta}` : `Desglose de Pedido #${selectedOrder.id_pedido}`}
+                                </CardTitle>
                                 <CardDescription className="text-xs mt-1">
-                                    Venta ID: <span className="font-semibold text-foreground">#{selectedOrder.id_venta}</span>
+                                    {selectedOrder.id_venta ? `Venta ID: #${selectedOrder.id_venta}` : ''}
                                     {selectedOrder.id_pedido ? ` | Pedido ID: #${selectedOrder.id_pedido}` : ''}
-                                    {` | Cliente: `}<span className="font-semibold text-foreground">{selectedOrder.cliente_nombre || 'Invitado'}</span> | Fecha: {new Date(selectedOrder.fecha).toLocaleString()}
+                                    {` | Cliente: `}<span className="font-semibold text-foreground">{selectedOrder.cliente_nombre || 'Cliente General'}</span>
+                                    {selectedOrder.fecha ? ` | Fecha: ${new Date(selectedOrder.fecha).toLocaleString()}` : ''}
                                 </CardDescription>
                             </div>
                             <Button variant="ghost" size="icon" onClick={closeDetailsModal} className="h-8 w-8 hover:bg-muted text-muted-foreground hover:text-foreground rounded-lg">
@@ -890,55 +924,65 @@ export const SalesProfitReports = () => {
                                             </tr>
                                         </thead>
                                         <tbody className="divide-y divide-border/60">
-                                            {orderDetails?.items?.map((item: any) => {
-                                                const unitCost = item.costo_unitario || 0;
-                                                const unitProfit = item.precio_unitario - unitCost;
-                                                const subtotalProfit = unitProfit * item.cantidad;
-                                                return (
-                                                    <tr key={item.id_venta_item || item.id_pedido_item || item.id_variante_producto} className="hover:bg-muted/5 font-medium">
-                                                        <td className="p-3 pl-4 text-foreground font-semibold">
-                                                            {item.nombre_producto}
-                                                        </td>
-                                                        <td className="p-3 font-mono text-muted-foreground">
-                                                            {item.sku}
-                                                        </td>
-                                                        <td className="p-3 text-center font-bold text-foreground">
-                                                            {item.cantidad}
-                                                        </td>
-                                                        <td className="p-3 text-right font-mono">
-                                                            ${item.precio_unitario.toFixed(2)}
-                                                        </td>
-                                                        <td className="p-3 text-right font-mono text-muted-foreground">
-                                                            ${unitCost.toFixed(2)}
-                                                        </td>
-                                                        <td className="p-3 text-right font-mono font-bold text-foreground">
-                                                            ${item.subtotal.toFixed(2)}
-                                                        </td>
-                                                        <td className="p-3 text-right font-mono font-bold text-emerald-500 pr-4">
-                                                            +${subtotalProfit.toFixed(2)}
-                                                        </td>
-                                                    </tr>
-                                                );
-                                            })}
+                                            {(!orderDetails?.items || orderDetails.items.length === 0) ? (
+                                                <tr>
+                                                    <td colSpan={7} className="p-8 text-center text-muted-foreground font-medium italic">
+                                                        {detailsError || "No se encontraron productos desglosados en esta venta/transacción."}
+                                                    </td>
+                                                </tr>
+                                            ) : (
+                                                orderDetails.items.map((item: any, idx: number) => {
+                                                    const unitPrice = Number(item.precio_unitario || 0);
+                                                    const unitCost = Number(item.costo_unitario || item.costo || 0);
+                                                    const cant = Number(item.cantidad || 0);
+                                                    const subtotal = Number(item.subtotal || (unitPrice * cant));
+                                                    const unitProfit = unitPrice - unitCost;
+                                                    const subtotalProfit = unitProfit * cant;
+
+                                                    return (
+                                                        <tr key={item.id_venta_item || item.id_pedido_item || item.id_variante_producto || idx} className="hover:bg-muted/5 font-medium">
+                                                            <td className="p-3 pl-4 text-foreground font-semibold">
+                                                                {item.nombre_producto || 'Producto sin nombre'}
+                                                            </td>
+                                                            <td className="p-3 font-mono text-muted-foreground">
+                                                                {item.sku || 'N/A'}
+                                                            </td>
+                                                            <td className="p-3 text-center font-bold text-foreground">
+                                                                {cant}
+                                                            </td>
+                                                            <td className="p-3 text-right font-mono">
+                                                                ${unitPrice.toFixed(2)}
+                                                            </td>
+                                                            <td className="p-3 text-right font-mono text-muted-foreground">
+                                                                ${unitCost.toFixed(2)}
+                                                            </td>
+                                                            <td className="p-3 text-right font-mono font-bold text-foreground">
+                                                                ${subtotal.toFixed(2)}
+                                                            </td>
+                                                            <td className={`p-3 text-right font-mono font-bold pr-4 ${subtotalProfit < 0 ? 'text-rose-500' : 'text-emerald-500'}`}>
+                                                                {subtotalProfit < 0 ? '-' : '+'}${Math.abs(subtotalProfit).toFixed(2)}
+                                                            </td>
+                                                        </tr>
+                                                    );
+                                                })
+                                            )}
                                         </tbody>
                                     </table>
                                 </div>
                             )}
 
                             {/* Modal summary footer */}
-                            {orderDetails && (
-                                <div className="p-4 border-t border-border bg-muted/10 flex justify-between items-center text-xs font-bold">
-                                    <div className="flex gap-4">
-                                        <div className="text-muted-foreground">Moneda Pago: <span className="text-foreground font-bold">{orderDetails.moneda_pago || 'USD'}</span></div>
-                                        <div className="text-muted-foreground">Monto Pago: <span className="text-foreground font-bold">${orderDetails.monto_pago_real ? orderDetails.monto_pago_real.toLocaleString() : '0.00'}</span></div>
-                                    </div>
-                                    <div className="flex gap-4 text-right">
-                                        <div>Ingreso: <span className="text-blue-500 font-extrabold">${selectedOrder.total_ingreso.toFixed(2)}</span></div>
-                                        <div>Costo: <span className="text-muted-foreground font-extrabold">${selectedOrder.total_costo.toFixed(2)}</span></div>
-                                        <div>Ganancia: <span className="text-emerald-500 font-extrabold">+${selectedOrder.ganancia.toFixed(2)}</span></div>
-                                    </div>
+                            <div className="p-4 border-t border-border bg-muted/10 flex justify-between items-center text-xs font-bold">
+                                <div className="flex gap-4">
+                                    <div className="text-muted-foreground">Moneda Pago: <span className="text-foreground font-bold">{orderDetails?.moneda_pago || selectedOrder?.moneda_pago || 'USD'}</span></div>
+                                    <div className="text-muted-foreground">Monto Pago: <span className="text-foreground font-bold">${(orderDetails?.monto_pago_real ?? selectedOrder?.monto_pago_real) ? Number(orderDetails?.monto_pago_real ?? selectedOrder?.monto_pago_real).toLocaleString() : '0.00'}</span></div>
                                 </div>
-                            )}
+                                <div className="flex gap-4 text-right">
+                                    <div>Ingreso: <span className="text-blue-500 font-extrabold">${Number(selectedOrder.total_ingreso || 0).toFixed(2)}</span></div>
+                                    <div>Costo: <span className="text-muted-foreground font-extrabold">${Number(selectedOrder.total_costo || 0).toFixed(2)}</span></div>
+                                    <div>Ganancia: <span className={`font-extrabold ${selectedOrder.ganancia < 0 ? 'text-rose-500' : 'text-emerald-500'}`}>{selectedOrder.ganancia < 0 ? '-' : '+'}${Math.abs(Number(selectedOrder.ganancia || 0)).toFixed(2)}</span></div>
+                                </div>
+                            </div>
                         </CardContent>
                     </Card>
                 </div>
