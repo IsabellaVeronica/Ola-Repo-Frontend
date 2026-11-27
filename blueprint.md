@@ -52,26 +52,29 @@ This project is a static-first web application built with Astro.js. It is design
 - **Solución de Desglose de Ventas en Reportes**:
     - Se agregó fallback a `pedido_item` en el backend (`/api/ventas/:id`) si `venta_item` está vacío.
     - Se mejoró la resiliencia y manejo de errores/fallbacks a `/api/pedidos/:id` en el frontend (`SalesProfitReports.tsx`).
+- **Mejoras en Editor en Cola (Imágenes y Costo de Envío)**:
+    - Panel de imágenes compacto con previsualización y eliminación de imágenes existentes.
+    - Campo `Costo de Envío (%)` con comparativa de costo base vs oficial y propagación opcional en sesión.
 
-## Plan for Current Change: Mejoras en Editor en Cola (Imágenes y Costo de Envío)
+## Plan for Current Change: Múltiples Cargas Activas Simultáneas en Cola
 
 ### Goals & Features to Implement:
-1. **Panel de Imágenes Refinado y Previsualización de Existentes (`BulkCreateProducts.tsx`)**:
-   - Reemplazar el cuadro de subida vacío gigante (`aspect-square`) por un dropzone compacto y estilizado.
-   - Cargar y mostrar las imágenes ya registradas en el producto (`API_ENDPOINTS.PRODUCTS.IMAGES(id)`) en miniaturas pequeñas (`grid-cols-3`), destacando la imagen principal y permitiendo eliminarlas con confirmación si se requiere.
-   - Mostrar las nuevas imágenes seleccionadas para subir también en miniaturas pequeñas.
-2. **Costo de Envío (%) en Variantes con Comparativa Antiguo/Nuevo y Propagación (`BulkCreateProducts.tsx`)**:
-   - Agregar la casilla `Costo de Envío (%)` junto al `Costo ($)` de cada variante (y en el formulario de nueva variante).
-   - Calcular automáticamente el **Costo Oficial** (`costo base + % envío`) y mostrar una comparativa visual clara entre el **Costo Antiguo (Base)** y el **Nuevo Costo Oficial** con el porcentaje aplicado.
-   - Usar el Costo Oficial tanto al guardar en el backend (`PATCH /api/variants/:id`) como en la calculadora de precio sugerido (`+30%`, `+40%`, etc.).
-   - Incluir un checkbox junto a la casilla de porcentaje para aplicar automáticamente el mismo porcentaje de envío al resto de los productos en la cola (`session.cost_percentage` en `localStorage`).
+1. **Almacenamiento Multi-Sesión (`src/components/Dashboard/Products/bulkQueueStorage.ts`)**:
+   - Soportar múltiples sesiones activas simultáneamente en `localStorage` (`productosColas`) con un identificador de sesión activa (`activeSessionId`), migrando automáticamente cualquier sesión previa almacenada en la clave heredada `productosCola`.
+   - Proveer funciones centralizadas para leer, agregar/actualizar (`upsertQueueSession`), cambiar la sesión activa (`setActiveQueueSession`), actualizar el progreso (`updateQueueSession`) y eliminar una sesión individual (`removeQueueSession`) sin afectar a las demás.
+2. **Creación de Colas No Destructiva (`ProductList.tsx` y `QueueEditSelector.tsx`)**:
+   - Al iniciar una edición en cola desde el listado de productos o desde la pestaña "Edición en Cola", registrar la nueva sesión junto a las ya abiertas en lugar de sobrescribir la cola anterior.
+3. **Gestión de Múltiples Cargas Pendientes (`BulkCreateProducts.tsx`)**:
+   - Mostrar todas las cargas pendientes en el banner superior de la vista principal de Carga Masiva, indicando para cada una su origen (`Excel`, `Manual`, `Edición en Cola`, `Historial`), nombre/detalle, fecha, porcentaje de recargo (si aplica) y cantidad de productos pendientes.
+   - Permitir **Continuar Edición** (retomando el índice guardado de esa carga), **Descartar** individualmente (borrando productos del servidor solo si es carga nueva, o solo quitándola de la cola si es edición general) o iniciar nuevas cargas sin perder las anteriores.
+   - Permitir pausar la carga actual desde el editor ("Volver a Cargas") o cambiar rápidamente entre cargas activas cuando hay más de una abierta.
+   - En la pantalla de finalización (`fin`), ofrecer acceso rápido a las demás cargas pendientes si aún quedan sesiones abiertas.
 
 ### Actionable Steps:
-1. **Actualizar `BulkCreateProducts.tsx`**:
-   - Añadir estado para `existingImages` y `applyShippingToAll`.
-   - Cargar imágenes existentes en `loadProductForEditor` y preservar `costo_base` / `envio_porcentaje` / `costo` oficial.
-   - Rediseñar la sección de `Imágenes` y añadir el bloque de `Costo de Envío (%)` con comparativa y checkbox.
-2. **Validación**:
-   - Ejecutar verificación de compilación / tipos (`npx astro check` o `npm run build`).
+1. Actualizar `blueprint.md` con este plan.
+2. Crear `src/components/Dashboard/Products/bulkQueueStorage.ts`.
+3. Actualizar `ProductList.tsx` y `QueueEditSelector.tsx` para usar `upsertQueueSession`.
+4. Refactorizar `BulkCreateProducts.tsx` para manejar la lista de sesiones activas, selector/cambio de sesión en el editor y descarte individual.
+5. Verificar compilación y tipos (`npx astro check` / `npm run build`).
 
 

@@ -37,6 +37,7 @@ import {
     AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import type { Product } from '@/types';
+import { upsertQueueSession } from './bulkQueueStorage';
 
 export const ProductList = ({ onSwitchToBulk }: { onSwitchToBulk?: () => void }) => {
     // Scaffold state
@@ -146,8 +147,8 @@ export const ProductList = ({ onSwitchToBulk }: { onSwitchToBulk?: () => void })
                 }
             }
 
-            // Inicializar sesión en cola de edición masiva
-            const sessionData = {
+            // Inicializar sesión en cola de edición masiva sin sobrescribir otras cargas activas
+            upsertQueueSession({
                 sessionId: `bulk_edit_${Date.now()}`,
                 productosIds: selectedIds,
                 indiceActual: 0,
@@ -156,10 +157,11 @@ export const ProductList = ({ onSwitchToBulk }: { onSwitchToBulk?: () => void })
                 autoStart: true,
                 cost_percentage: pctStr || undefined,
                 savedProductIds: [],
-                isGeneralEdit: true
-            };
-
-            localStorage.setItem('productosCola', JSON.stringify(sessionData));
+                isGeneralEdit: true,
+                label: `Edición desde Productos (${selectedIds.length})`,
+                sourceType: 'edit',
+                totalInitialCount: selectedIds.length
+            }, true);
 
             // Limpiar selección local y cerrar modal
             setSelectedIds([]);

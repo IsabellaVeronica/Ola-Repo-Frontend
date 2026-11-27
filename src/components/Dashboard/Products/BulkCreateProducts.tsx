@@ -39,22 +39,20 @@ import {
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 
-const STORAGE_KEY = 'productosCola';
+import {
+    type SessionData,
+    type QueueStore,
+    getQueueStore,
+    getActiveQueueSession,
+    upsertQueueSession,
+    updateQueueSession,
+    setActiveQueueSession,
+    removeQueueSession
+} from './bulkQueueStorage';
 
 interface BulkProductInput {
     nombre: string;
     descripcion: string;
-}
-
-interface SessionData {
-    sessionId: string;
-    productosIds: number[];
-    indiceActual: number;
-    productosCargados: any[];
-    createdAt: string;
-    cost_percentage?: string;
-    savedProductIds?: number[];
-    isGeneralEdit?: boolean;
 }
 
 export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () => void }) => {
@@ -77,9 +75,19 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
     const [inputs, setInputs] = useState<BulkProductInput[]>([{ nombre: '', descripcion: '' }]);
     
     // Step 2 & 3: Session state
+    const [sessions, setSessions] = useState<SessionData[]>([]);
     const [session, setSession] = useState<SessionData | null>(null);
+    const [discardingSessionId, setDiscardingSessionId] = useState<string | null>(null);
     const [currentProductData, setCurrentProductData] = useState<any>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
+
+    const syncFromStore = (store: QueueStore, preferredSessionId?: string | null) => {
+        setSessions(store.sessions);
+        const targetId = preferredSessionId ?? store.activeSessionId;
+        const active = store.sessions.find(s => s.sessionId === targetId) ?? store.sessions[0] ?? null;
+        setSession(active);
+        return active;
+    };
 
     // Editor state
     const [selectedCategoria, setSelectedCategoria] = useState<string>("");
@@ -139,23 +147,26 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
             }
         }
 
+        const isExcel = selectedCargaForQueue.tipo === 'Excel';
         const sessionData: SessionData = {
             sessionId: selectedCargaForQueue.session_id,
             productosIds: selectedCargaForQueue.productos_activos,
             indiceActual: 0,
             productosCargados: [],
             createdAt: selectedCargaForQueue.fecha,
-            cost_percentage: pctStr || undefined
+            cost_percentage: pctStr || undefined,
+            label: isExcel ? (selectedCargaForQueue.archivo || 'Importación Excel') : 'Carga Manual',
+            sourceType: 'history',
+            totalInitialCount: selectedCargaForQueue.productos_activos.length
         };
 
-        setSession(sessionData);
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(sessionData));
+        syncFromStore(upsertQueueSession(sessionData, true), sessionData.sessionId);
         
         setIsCargaRecargoDialogOpen(false);
         setSelectedCargaForQueue(null);
         setCargaRecargoPercentage('');
 
-        await loadProductForEditor(0);
+        await loadProductForEditor(0, false, sessionData);
         setStep('editor');
     };
     
@@ -241,24 +252,16 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
     });
 
     useEffect(() => {
-        const saved = localStorage.getItem(STORAGE_KEY);
-        if (saved) {
-            try {
-                const data = JSON.parse(saved);
-                setSession(data);
-                if (data.autoStart) {
-                    const cleanedData = { ...data };
-                    delete cleanedData.autoStart;
-                    localStorage.setItem(STORAGE_KEY, JSON.stringify(cleanedData));
-                    
-                    setStep('editor');
-                    setTimeout(() => {
-                        loadProductForEditor(0);
-                    }, 100);
-                }
-            } catch (e) {
-                localStorage.removeItem(STORAGE_KEY);
-            }
+        const store = getQueueStore();
+        const active = syncFromStore(store);
+        if (active?.autoStart) {
+            const cleanedData: SessionData = { ...active };
+            delete cleanedData.autoStart;
+            syncFromStore(updateQueueSession(cleanedData), cleanedData.sessionId);
+            setStep('editor');
+            setTimeout(() => {
+                loadProductForEditor(cleanedData.indiceActual, false, cleanedData);
+            }, 100);
         }
     }, []);
 
@@ -294,8 +297,7 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
             ...currentSession,
             cost_percentage: cleaned
         };
-        setSession(updatedSession);
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(updatedSession));
+        syncFromStore(updateQueueSession(updatedSession), updatedSession.sessionId);
     };
 
     const handleVariantFieldChange = (index: number, field: string, value: string) => {
@@ -373,11 +375,13 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
                 productosIds: data.productos.map((p: any) => p.id_producto),
                 indiceActual: 0,
                 productosCargados: data.productos,
-                createdAt: new Date().toISOString()
+                createdAt: new Date().toISOString(),
+                label: `Carga Manual (${data.productos.length})`,
+                sourceType: 'manual',
+                totalInitialCount: data.productos.length
             };
 
-            setSession(sessionData);
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(sessionData));
+            syncFromStore(upsertQueueSession(sessionData, true), sessionData.sessionId);
             setStep('summary');
         } catch (e: any) {
             alert(e.message || "Error al crear productos");
@@ -386,26 +390,31 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
         }
     };
 
-    const getLatestSession = (): SessionData | null => {
-        const saved = localStorage.getItem(STORAGE_KEY);
-        if (!saved) return null;
-        try {
-            return JSON.parse(saved);
-        } catch {
-            return null;
-        }
+    const getLatestSession = (preferredId?: string | null): SessionData | null => {
+        return getActiveQueueSession(preferredId ?? session?.sessionId);
     };
 
-    const startQueueEditor = async () => {
-        const currentSession = getLatestSession();
+    const startQueueEditor = async (targetSessionId?: string) => {
+        let currentSession: SessionData | null = null;
+        if (targetSessionId) {
+            const store = setActiveQueueSession(targetSessionId);
+            currentSession = syncFromStore(store, targetSessionId);
+        } else {
+            currentSession = getLatestSession();
+        }
         if (!currentSession) return;
         setStep('editor');
-        await loadProductForEditor(0);
+        await loadProductForEditor(currentSession.indiceActual || 0, false, currentSession);
     };
 
-    const loadProductForEditor = async (index: number, preserveLocalSelection: boolean = false) => {
-        const currentSession = getLatestSession();
-        if (!currentSession) return;
+    const loadProductForEditor = async (
+        index: number,
+        preserveLocalSelection: boolean = false,
+        targetSession?: SessionData
+    ) => {
+        const currentSession = targetSession ?? getLatestSession();
+        if (!currentSession || currentSession.productosIds.length === 0) return;
+        const safeIndex = Math.max(0, Math.min(index, currentSession.productosIds.length - 1));
         setLoading(true);
         setLoadError(null);
         setSelectedImages([]);
@@ -414,7 +423,7 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
         setShowNewVariantForm(false);
 
         try {
-            const id = currentSession.productosIds[index];
+            const id = currentSession.productosIds[safeIndex];
             const [data, imgRes] = await Promise.all([
                 FetchData<any>(API_ENDPOINTS.INVENTORY.SETUP_PRODUCT(id), 'GET'),
                 FetchData<any>(API_ENDPOINTS.PRODUCTS.IMAGES(id), 'GET').catch(() => ({ data: [] }))
@@ -454,9 +463,8 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
             
             setVariantes(variantsWithAttrs);
             
-            const newSession = { ...currentSession, indiceActual: index };
-            setSession(newSession);
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(newSession));
+            const newSession = { ...currentSession, indiceActual: safeIndex };
+            syncFromStore(updateQueueSession(newSession), newSession.sessionId);
         } catch (e: any) {
             setLoadError(e.message || "Error al cargar producto");
         } finally {
@@ -600,11 +608,9 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
                     indiceActual: newIndex,
                     savedProductIds: newSavedIds
                 };
-                setSession(updatedSession);
-                localStorage.setItem(STORAGE_KEY, JSON.stringify(updatedSession));
+                syncFromStore(updateQueueSession(updatedSession), updatedSession.sessionId);
             } else {
-                localStorage.removeItem(STORAGE_KEY);
-                setSession(null);
+                syncFromStore(removeQueueSession(currentSession.sessionId));
             }
 
             return true;
@@ -617,12 +623,16 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
     };
 
     const nextProduct = async () => {
+        const activeSessionId = session?.sessionId;
         const ok = await saveCurrentProduct();
         if (!ok) return;
 
-        const currentSession = getLatestSession();
-        if (currentSession && currentSession.productosIds.length > 0) {
-            await loadProductForEditor(currentSession.indiceActual);
+        const store = getQueueStore();
+        const stillInQueue = activeSessionId
+            ? store.sessions.find(s => s.sessionId === activeSessionId)
+            : null;
+        if (stillInQueue && stillInQueue.productosIds.length > 0) {
+            await loadProductForEditor(stillInQueue.indiceActual, false, stillInQueue);
         } else {
             setStep('fin');
         }
@@ -631,17 +641,19 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
     const prevProduct = async () => {
         const currentSession = getLatestSession();
         if (currentSession && currentSession.indiceActual > 0) {
-            await loadProductForEditor(currentSession.indiceActual - 1);
+            await loadProductForEditor(currentSession.indiceActual - 1, false, currentSession);
         }
     };
 
     const skipProduct = async () => {
         const currentSession = getLatestSession();
         if (currentSession && currentSession.indiceActual + 1 < currentSession.productosIds.length) {
-            await loadProductForEditor(currentSession.indiceActual + 1);
+            await loadProductForEditor(currentSession.indiceActual + 1, false, currentSession);
         } else {
+            if (currentSession) {
+                syncFromStore(removeQueueSession(currentSession.sessionId));
+            }
             setStep('fin');
-            localStorage.removeItem(STORAGE_KEY);
         }
     };
 
@@ -786,12 +798,14 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
                     productosIds: response.productos_ids,
                     indiceActual: 0,
                     productosCargados: response.productos_cargados || [],
-                    createdAt: new Date().toISOString()
+                    createdAt: new Date().toISOString(),
+                    label: file.name,
+                    sourceType: 'excel',
+                    totalInitialCount: response.productos_ids.length
                 };
-                setSession(sessionData);
-                localStorage.setItem(STORAGE_KEY, JSON.stringify(sessionData));
+                syncFromStore(upsertQueueSession(sessionData, true), sessionData.sessionId);
                 
-                await loadProductForEditor(0);
+                await loadProductForEditor(0, false, sessionData);
                 setStep('editor');
                 setCostPercentage('');
                 setFile(null);
@@ -817,17 +831,19 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
         }
     };
 
-    const handleDiscardQueue = async () => {
-        if (!session) return;
+    const handleDiscardQueue = async (targetSession?: SessionData) => {
+        const target = targetSession ?? session;
+        if (!target) return;
         
-        if (session.isGeneralEdit) {
-            if (!confirm("¿Estás seguro que deseas cancelar la edición en cola? Los cambios guardados se mantendrán, pero los productos restantes saldrán de la cola.")) {
+        if (target.isGeneralEdit) {
+            if (!confirm("¿Estás seguro que deseas cancelar esta edición en cola? Los cambios guardados se mantendrán, pero los productos restantes saldrán de la cola.")) {
                 return;
             }
-            localStorage.removeItem(STORAGE_KEY);
-            setSession(null);
-            setStep('input');
-            if (onImportSuccess) onImportSuccess();
+            const nextStore = removeQueueSession(target.sessionId);
+            syncFromStore(nextStore);
+            if (step === 'editor' && target.sessionId === session?.sessionId) {
+                setStep('input');
+            }
             return;
         }
 
@@ -835,59 +851,133 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
             return;
         }
 
+        setDiscardingSessionId(target.sessionId);
         setLoading(true);
         try {
-            const deletePromises = session.productosIds.map(id => 
+            const deletePromises = target.productosIds.map(id => 
                 FetchData(API_ENDPOINTS.PRODUCTS.DELETE(id), 'DELETE')
             );
             await Promise.all(deletePromises);
             
-            localStorage.removeItem(STORAGE_KEY);
-            setSession(null);
-            setStep('input');
+            const nextStore = removeQueueSession(target.sessionId);
+            syncFromStore(nextStore);
+            await fetchCargas();
+            if (step === 'editor' && target.sessionId === session?.sessionId) {
+                setStep('input');
+            }
         } catch (e: any) {
             alert("Error al descartar la carga: " + (e.message || e));
         } finally {
+            setDiscardingSessionId(null);
             setLoading(false);
         }
+    };
+
+    const getSessionTypeBadge = (s: SessionData) => {
+        if (s.isGeneralEdit || s.sourceType === 'edit') {
+            return { label: 'Edición en Cola', cls: 'bg-primary/10 text-primary' };
+        }
+        if (s.sourceType === 'manual') {
+            return { label: 'Manual', cls: 'bg-blue-500/10 text-blue-600' };
+        }
+        if (s.sourceType === 'history') {
+            return { label: 'Historial', cls: 'bg-amber-500/15 text-amber-700 dark:text-amber-400' };
+        }
+        return { label: 'Excel', cls: 'bg-emerald-500/10 text-emerald-600' };
     };
 
     const renderStepContent = () => {
         if (step === 'input') {
             return (
                 <div className="max-w-4xl mx-auto space-y-8 animate-in fade-in duration-300">
-                    {/* CASE 1: Active Queue Session banner at the top (non-blocking) */}
-                    {session && (
-                        <div className="bg-card p-6 rounded-2xl border border-amber-500/20 shadow-md flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-gradient-to-r from-card to-amber-500/5">
+                    {/* CASE 1: Active Queue Sessions banner at the top (non-blocking, supports multiple queues) */}
+                    {sessions.length > 0 && (
+                        <div className="bg-card p-6 rounded-2xl border border-amber-500/20 shadow-md space-y-4 bg-gradient-to-r from-card to-amber-500/5">
                             <div className="flex items-start gap-3">
                                 <div className="p-2 bg-amber-500/10 text-amber-600 rounded-xl mt-0.5 shrink-0">
                                     <AlertTriangle className="h-5 w-5" />
                                 </div>
                                 <div className="space-y-1">
-                                    <h3 className="font-bold text-foreground">Carga Pendiente Detectada</h3>
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                        <h3 className="font-bold text-foreground">
+                                            {sessions.length === 1
+                                                ? 'Carga Pendiente Detectada'
+                                                : `Cargas Pendientes Detectadas (${sessions.length})`}
+                                        </h3>
+                                        <Badge variant="secondary" className="text-[10px] font-bold">
+                                            {sessions.reduce((acc, s) => acc + s.productosIds.length, 0)} productos en total
+                                        </Badge>
+                                    </div>
                                     <p className="text-xs text-muted-foreground leading-relaxed font-medium">
-                                        Tienes una sesión de carga masiva anterior con {session.productosIds.length} productos pendientes de configurar en la cola.
+                                        {sessions.length === 1
+                                            ? 'Tienes una sesión pendiente en cola. Puedes retomarla, descartarla o iniciar otra carga nueva sin perder esta.'
+                                            : 'Tienes varias sesiones activas a la vez. Puedes continuar cualquiera, pausarlas o iniciar nuevas cargas sin descartar las anteriores.'}
                                     </p>
                                 </div>
                             </div>
-                            <div className="flex gap-2 w-full md:w-auto">
-                                <Button 
-                                    variant="outline" 
-                                    onClick={handleDiscardQueue} 
-                                    className="flex-1 md:flex-none text-destructive hover:bg-destructive/10 border-destructive/20 text-xs font-semibold h-9 px-3"
-                                    disabled={loading}
-                                >
-                                    {loading ? <Loader2 className="h-3 w-3 animate-spin mr-1.5" /> : <Trash2 className="h-3.5 w-3.5 mr-1.5" />}
-                                    Descartar
-                                </Button>
-                                <Button 
-                                    onClick={startQueueEditor} 
-                                    className="flex-1 md:flex-none gap-1.5 text-xs font-bold h-9 px-4"
-                                    disabled={loading}
-                                >
-                                    Continuar Edición
-                                    <ArrowRight className="h-3.5 w-3.5" />
-                                </Button>
+
+                            <div className="space-y-2.5">
+                                {sessions.map((s) => {
+                                    const typeBadge = getSessionTypeBadge(s);
+                                    const isCurrent = session?.sessionId === s.sessionId;
+                                    const isDiscardingThis = discardingSessionId === s.sessionId;
+                                    const sessionDate = new Date(s.createdAt).toLocaleString('es-ES', {
+                                        day: '2-digit',
+                                        month: '2-digit',
+                                        hour: '2-digit',
+                                        minute: '2-digit'
+                                    });
+
+                                    return (
+                                        <div
+                                            key={s.sessionId}
+                                            className={`p-3.5 rounded-xl border bg-background/80 flex flex-col md:flex-row justify-between items-start md:items-center gap-3 transition-colors ${
+                                                isCurrent && sessions.length > 1 ? 'border-amber-500/40 shadow-sm' : 'border-border/60'
+                                            }`}
+                                        >
+                                            <div className="space-y-1 min-w-0">
+                                                <div className="flex items-center gap-2 flex-wrap">
+                                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${typeBadge.cls}`}>
+                                                        {typeBadge.label}
+                                                    </span>
+                                                    <span className="text-sm font-bold text-foreground truncate max-w-[260px]" title={s.label || s.sessionId}>
+                                                        {s.label || (s.isGeneralEdit ? 'Edición en Cola' : 'Carga Masiva')}
+                                                    </span>
+                                                    {s.cost_percentage && (
+                                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-muted text-muted-foreground">
+                                                            +{s.cost_percentage}% recargo
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <p className="text-xs text-muted-foreground font-medium">
+                                                    {s.productosIds.length} {s.productosIds.length === 1 ? 'producto pendiente' : 'productos pendientes'}
+                                                    {s.indiceActual > 0 ? ` • en el #${s.indiceActual + 1}` : ''}
+                                                    {' • '}
+                                                    {sessionDate}
+                                                </p>
+                                            </div>
+                                            <div className="flex gap-2 w-full md:w-auto shrink-0">
+                                                <Button 
+                                                    variant="outline" 
+                                                    onClick={() => handleDiscardQueue(s)} 
+                                                    className="flex-1 md:flex-none text-destructive hover:bg-destructive/10 border-destructive/20 text-xs font-semibold h-9 px-3"
+                                                    disabled={loading}
+                                                >
+                                                    {isDiscardingThis ? <Loader2 className="h-3 w-3 animate-spin mr-1.5" /> : <Trash2 className="h-3.5 w-3.5 mr-1.5" />}
+                                                    Descartar
+                                                </Button>
+                                                <Button 
+                                                    onClick={() => startQueueEditor(s.sessionId)} 
+                                                    className="flex-1 md:flex-none gap-1.5 text-xs font-bold h-9 px-4"
+                                                    disabled={loading}
+                                                >
+                                                    Continuar Edición
+                                                    <ArrowRight className="h-3.5 w-3.5" />
+                                                </Button>
+                                            </div>
+                                        </div>
+                                    );
+                                })}
                             </div>
                         </div>
                     )}
@@ -1186,6 +1276,7 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
                                                     });
                                                     const isExcel = c.tipo === 'Excel';
                                                     const hasActive = c.productos_activos && c.productos_activos.length > 0;
+                                                    const isOpenInQueue = sessions.some(s => s.sessionId === c.session_id);
 
                                                     return (
                                                         <tr key={i} className="border-b border-border/20 last:border-0 hover:bg-muted/30 transition-colors">
@@ -1198,7 +1289,14 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
                                                                 </span>
                                                             </td>
                                                             <td className="py-3 pr-4 font-semibold text-foreground max-w-[200px] truncate" title={isExcel ? c.archivo : 'Carga Rápida'}>
-                                                                {isExcel ? (c.archivo || 'Importación Excel') : 'Carga Manual'}
+                                                                <div className="flex items-center gap-2">
+                                                                    <span className="truncate">{isExcel ? (c.archivo || 'Importación Excel') : 'Carga Manual'}</span>
+                                                                    {isOpenInQueue && (
+                                                                        <span className="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-400 shrink-0">
+                                                                            Abierta
+                                                                        </span>
+                                                                    )}
+                                                                </div>
                                                             </td>
                                                             <td className="py-3 pr-4 text-center">
                                                                 <span className="font-bold">{c.productos_activos ? c.productos_activos.length : 0}</span>
@@ -1262,7 +1360,7 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
                     <Button variant="outline" className="flex-1" onClick={() => setStep('input')}>
                         Cargar más
                     </Button>
-                    <Button className="flex-1 gap-2 font-bold text-lg h-12" onClick={startQueueEditor}>
+                    <Button className="flex-1 gap-2 font-bold text-lg h-12" onClick={() => startQueueEditor(session?.sessionId)}>
                         Editar en Cola <ArrowRight className="h-5 w-5" />
                     </Button>
                 </div>
@@ -1272,11 +1370,51 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
         if (step === 'editor') {
             const currentIdx = session ? session.indiceActual : 0;
             const total = session ? session.productosIds.length : 0;
-            const progress = ((currentIdx + 1) / total) * 100;
+            const progress = total > 0 ? ((currentIdx + 1) / total) * 100 : 0;
 
             return (
                 <div className="max-w-4xl mx-auto space-y-6">
                     <div className="bg-card p-6 rounded-2xl border shadow-sm space-y-4">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-border/50">
+                            <div className="flex items-center gap-2 flex-wrap">
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => setStep('input')}
+                                    className="h-8 text-xs font-semibold gap-1.5"
+                                >
+                                    <ArrowLeft className="h-3.5 w-3.5" />
+                                    {sessions.length > 1 ? `Pausar / Ver Cargas (${sessions.length})` : 'Pausar / Ver Cargas'}
+                                </Button>
+                                {session?.label && (
+                                    <span className="text-xs font-semibold text-muted-foreground truncate max-w-[220px]">
+                                        Cola actual: <strong className="text-foreground">{session.label}</strong>
+                                    </span>
+                                )}
+                            </div>
+                            {sessions.length > 1 && session && (
+                                <div className="flex items-center gap-2">
+                                    <span className="text-[11px] font-semibold text-muted-foreground shrink-0">Cambiar carga:</span>
+                                    <Select
+                                        value={session.sessionId}
+                                        onValueChange={(val) => startQueueEditor(val)}
+                                        disabled={loading}
+                                    >
+                                        <SelectTrigger className="h-8 text-xs w-[210px]">
+                                            <SelectValue placeholder="Seleccionar carga" />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                            {sessions.map((s) => (
+                                                <SelectItem key={s.sessionId} value={s.sessionId}>
+                                                    {(s.label || 'Carga')} ({s.productosIds.length})
+                                                </SelectItem>
+                                            ))}
+                                        </SelectContent>
+                                    </Select>
+                                </div>
+                            )}
+                        </div>
                         <div className="flex justify-between items-end">
                             <div className="space-y-1">
                                 <h3 className="text-lg font-bold">Completar Producto {currentIdx + 1} de {total}</h3>
@@ -1917,11 +2055,23 @@ export const BulkCreateProducts = ({ onImportSuccess }: { onImportSuccess?: () =
                 <div className="text-8xl">🎉</div>
                 <div className="space-y-2">
                     <h2 className="text-3xl font-black text-green-500">¡Todo listo!</h2>
-                    <p className="text-muted-foreground text-lg">Has completado la configuración de todos los productos en la cola.</p>
+                    <p className="text-muted-foreground text-lg">
+                        Has completado la configuración de todos los productos de esta cola.
+                    </p>
                 </div>
                 
                 <div className="flex flex-col gap-3">
-                    <Button className="w-full h-12 font-bold" onClick={() => window.location.href = '/dashboard/products'}>
+                    {sessions.length > 0 && (
+                        <Button className="w-full h-12 font-bold gap-2" onClick={() => setStep('input')}>
+                            <Layers className="h-4 w-4" />
+                            Ver otras cargas pendientes ({sessions.length})
+                        </Button>
+                    )}
+                    <Button
+                        variant={sessions.length > 0 ? "outline" : "default"}
+                        className="w-full h-12 font-bold"
+                        onClick={() => window.location.href = '/dashboard/products'}
+                    >
                         Ver en Inventario
                     </Button>
                     <Button variant="outline" onClick={() => setStep('input')}>

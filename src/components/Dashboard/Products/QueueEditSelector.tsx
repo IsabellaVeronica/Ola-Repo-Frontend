@@ -24,8 +24,7 @@ import {
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import type { Product } from '@/types';
-
-const STORAGE_KEY = 'productosCola';
+import { upsertQueueSession } from './bulkQueueStorage';
 
 export const QueueEditSelector = ({ onSwitchToBulk }: { onSwitchToBulk: () => void }) => {
     const [products, setProducts] = useState<Product[]>([]);
@@ -101,8 +100,8 @@ export const QueueEditSelector = ({ onSwitchToBulk }: { onSwitchToBulk: () => vo
             }
         }
 
-        // Configurar sesión en localStorage sin actualizar la BD inmediatamente
-        const sessionData = {
+        // Configurar sesión en almacenamiento sin sobrescribir otras cargas activas
+        upsertQueueSession({
             sessionId: `bulk_edit_${Date.now()}`,
             productosIds: selectedIds,
             indiceActual: 0,
@@ -111,10 +110,11 @@ export const QueueEditSelector = ({ onSwitchToBulk }: { onSwitchToBulk: () => vo
             autoStart: true,
             cost_percentage: pctStr || undefined,
             savedProductIds: [],
-            isGeneralEdit: true
-        };
-
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(sessionData));
+            isGeneralEdit: true,
+            label: `Edición en Cola (${selectedIds.length})`,
+            sourceType: 'edit',
+            totalInitialCount: selectedIds.length
+        }, true);
 
         // Limpiar selección y cerrar modal
         setSelectedIds([]);
