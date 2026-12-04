@@ -56,25 +56,18 @@ This project is a static-first web application built with Astro.js. It is design
     - Panel de imágenes compacto con previsualización y eliminación de imágenes existentes.
     - Campo `Costo de Envío (%)` con comparativa de costo base vs oficial y propagación opcional en sesión.
 
-## Plan for Current Change: Múltiples Cargas Activas Simultáneas en Cola
+## Plan for Current Change: Corrección de Costos, Pagos Mixtos y Abonos en Reportes de Ventas y Ganancias
 
-### Goals & Features to Implement:
-1. **Almacenamiento Multi-Sesión (`src/components/Dashboard/Products/bulkQueueStorage.ts`)**:
-   - Soportar múltiples sesiones activas simultáneamente en `localStorage` (`productosColas`) con un identificador de sesión activa (`activeSessionId`), migrando automáticamente cualquier sesión previa almacenada en la clave heredada `productosCola`.
-   - Proveer funciones centralizadas para leer, agregar/actualizar (`upsertQueueSession`), cambiar la sesión activa (`setActiveQueueSession`), actualizar el progreso (`updateQueueSession`) y eliminar una sesión individual (`removeQueueSession`) sin afectar a las demás.
-2. **Creación de Colas No Destructiva (`ProductList.tsx` y `QueueEditSelector.tsx`)**:
-   - Al iniciar una edición en cola desde el listado de productos o desde la pestaña "Edición en Cola", registrar la nueva sesión junto a las ya abiertas en lugar de sobrescribir la cola anterior.
-3. **Gestión de Múltiples Cargas Pendientes (`BulkCreateProducts.tsx`)**:
-   - Mostrar todas las cargas pendientes en el banner superior de la vista principal de Carga Masiva, indicando para cada una su origen (`Excel`, `Manual`, `Edición en Cola`, `Historial`), nombre/detalle, fecha, porcentaje de recargo (si aplica) y cantidad de productos pendientes.
-   - Permitir **Continuar Edición** (retomando el índice guardado de esa carga), **Descartar** individualmente (borrando productos del servidor solo si es carga nueva, o solo quitándola de la cola si es edición general) o iniciar nuevas cargas sin perder las anteriores.
-   - Permitir pausar la carga actual desde el editor ("Volver a Cargas") o cambiar rápidamente entre cargas activas cuando hay más de una abierta.
-   - En la pantalla de finalización (`fin`), ofrecer acceso rápido a las demás cargas pendientes si aún quedan sesiones abiertas.
+### Problemas Identificados:
+1. **Duplicación de costos en pagos múltiples/multimoneda (`contado`) y abonos simultáneos (`credito`/`apartado`)**: En `OLA BACKEND/src/routes/reports.routes.js` (`GET /api/reports/sales-profit`), el listado por transacción (`transaccion_caja`) asignaba el 100% del costo de la venta a cada pago de contado y también duplicaba el costo en pagos/abonos con la misma marca de tiempo (`created_at`), inflando costos y generando pérdidas falsas.
+2. **Inconsistencia entre KPIs, gráfica diaria y tabla**: `sales_cost` y `daily_costs` calculaban costos por fecha de creación de la venta (`venta.created_at`) en lugar de asociarlos proporcionalmente al flujo de cobros (`transaccion_caja`), provocando desajustes con la `SUMATORIA TOTAL` y abonos de ventas antiguas.
+3. **Ventas anuladas y datos de moneda/monto real**: El reporte incluía ingresos de ventas con `estado = 'anulada'` y leía `moneda_pago` / `monto_pago_real` de `public.pedido` (nulos en POS/abonos, mostrando `USD` / `$0.00`). En `OLA BACKEND/src/routes/ventas.routes.js`, la reversión por anulación usaba `LIKE '%venta #id%'` con riesgo de coincidencia parcial de IDs.
 
 ### Actionable Steps:
-1. Actualizar `blueprint.md` con este plan.
-2. Crear `src/components/Dashboard/Products/bulkQueueStorage.ts`.
-3. Actualizar `ProductList.tsx` y `QueueEditSelector.tsx` para usar `upsertQueueSession`.
-4. Refactorizar `BulkCreateProducts.tsx` para manejar la lista de sesiones activas, selector/cambio de sesión en el editor y descarte individual.
-5. Verificar compilación y tipos (`npx astro check` / `npm run build`).
+1. Actualizar `blueprint.md` con el plan de corrección.
+2. Corregir `GET /api/reports/sales-profit` y `GET /api/reports/sales-weekly-summary` en `OLA BACKEND/src/routes/reports.routes.js` para prorratear el costo proporcionalmente por transacción con redondeo acumulado exacto, excluir ventas anuladas y exponer `moneda_pago`, `monto_pago_real`, `tasa_cambio`, `cuenta_nombre`, `venta_total` y `venta_costo_total` desde `transaccion_caja`/`cuenta`.
+3. Corregir la búsqueda por ID de venta en `safeRegisterVentaAnulacionFinance` dentro de `OLA BACKEND/src/routes/ventas.routes.js`.
+4. Actualizar `src/components/Dashboard/Reports/SalesProfitReports.tsx` para mostrar correctamente la moneda, monto real pagado, tasa y contexto de pago parcial/mixto en el modal de desglose.
+5. Verificar consultas SQL con datos reales (solo lectura) y compilar el frontend (`npm run build`).
 
 

@@ -317,7 +317,7 @@ export const SalesProfitReports = () => {
                 r.total_costo.toFixed(2),
                 r.ganancia.toFixed(2),
                 r.moneda_pago || 'USD',
-                r.monto_pago_real ? r.monto_pago_real.toFixed(2) : '0.00'
+                r.monto_pago_real != null ? Number(r.monto_pago_real).toFixed(2) : Number(r.total_ingreso || 0).toFixed(2)
             ]);
 
             // Totals Row
@@ -971,11 +971,45 @@ export const SalesProfitReports = () => {
                                 </div>
                             )}
 
+                            {/* Partial / split payment context banner */}
+                            {selectedOrder.venta_total > 0 && Math.abs(Number(selectedOrder.venta_total) - Number(selectedOrder.total_ingreso || 0)) > 0.01 && (
+                                <div className="px-4 py-2 border-t border-border bg-primary/5 text-[11px] text-muted-foreground flex flex-wrap justify-between gap-2">
+                                    <span>
+                                        Pago parcial / mixto sobre venta total de <strong className="text-foreground">${Number(selectedOrder.venta_total).toFixed(2)}</strong>
+                                        {selectedOrder.venta_costo_total != null && (
+                                            <> (Costo total venta: <strong className="text-foreground">${Number(selectedOrder.venta_costo_total).toFixed(2)}</strong>)</>
+                                        )}
+                                    </span>
+                                    <span>El costo de esta fila está prorrateado proporcionalmente al monto cobrado.</span>
+                                </div>
+                            )}
+
                             {/* Modal summary footer */}
-                            <div className="p-4 border-t border-border bg-muted/10 flex justify-between items-center text-xs font-bold">
-                                <div className="flex gap-4">
-                                    <div className="text-muted-foreground">Moneda Pago: <span className="text-foreground font-bold">{orderDetails?.moneda_pago || selectedOrder?.moneda_pago || 'USD'}</span></div>
-                                    <div className="text-muted-foreground">Monto Pago: <span className="text-foreground font-bold">${(orderDetails?.monto_pago_real ?? selectedOrder?.monto_pago_real) ? Number(orderDetails?.monto_pago_real ?? selectedOrder?.monto_pago_real).toLocaleString() : '0.00'}</span></div>
+                            <div className="p-4 border-t border-border bg-muted/10 flex flex-wrap justify-between items-center gap-3 text-xs font-bold">
+                                <div className="flex flex-wrap gap-4">
+                                    <div className="text-muted-foreground">
+                                        Moneda Pago:{' '}
+                                        <span className="text-foreground font-bold">
+                                            {selectedOrder?.moneda_pago || orderDetails?.moneda_pago || 'USD'}
+                                        </span>
+                                        {selectedOrder?.cuenta_nombre && (
+                                            <span className="text-muted-foreground font-medium"> ({selectedOrder.cuenta_nombre})</span>
+                                        )}
+                                    </div>
+                                    <div className="text-muted-foreground">
+                                        Monto Pago:{' '}
+                                        <span className="text-foreground font-bold">
+                                            {(() => {
+                                                const moneda = selectedOrder?.moneda_pago || orderDetails?.moneda_pago || 'USD';
+                                                const rawAmt = selectedOrder?.monto_pago_real ?? orderDetails?.monto_pago_real ?? selectedOrder?.total_ingreso ?? 0;
+                                                const formatted = Number(rawAmt).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                                                return moneda === 'USD' ? `$${formatted}` : `${formatted} ${moneda}`;
+                                            })()}
+                                        </span>
+                                        {selectedOrder?.tasa_cambio && Number(selectedOrder.tasa_cambio) !== 1 && (
+                                            <span className="text-muted-foreground font-medium"> (Tasa: {Number(selectedOrder.tasa_cambio).toLocaleString()})</span>
+                                        )}
+                                    </div>
                                 </div>
                                 <div className="flex gap-4 text-right">
                                     <div>Ingreso: <span className="text-blue-500 font-extrabold">${Number(selectedOrder.total_ingreso || 0).toFixed(2)}</span></div>
